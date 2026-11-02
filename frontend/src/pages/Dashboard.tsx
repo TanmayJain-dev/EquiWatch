@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Users, Building2, AlertTriangle, CheckCircle2, ArrowRight,
-  TrendingUp, Clock, Filter, Sparkles, HelpCircle, FileText, ChevronRight
+  TrendingUp, Clock, Filter, Sparkles, HelpCircle, FileText, ChevronRight, RotateCcw
 } from 'lucide-react';
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend
@@ -15,28 +15,89 @@ import { ChartExplainBox } from '../components/ui/ChartExplainBox';
 import { DecisionActionDrawer } from '../components/ui/DecisionActionDrawer';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 
+const RETRY_DELAYS = [3, 5, 8, 10, 12, 15, 15, 20];
+
 export const Dashboard: React.FC = () => {
   const navigate = useNavigate();
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isWakingUp, setIsWakingUp] = useState(false);
+  const [retryAttempt, setRetryAttempt] = useState(0);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [selectedSignal, setSelectedSignal] = useState<EquitySignal | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
 
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const isMountedRef = useRef(true);
+
   useEffect(() => {
-    loadSummary();
+    isMountedRef.current = true;
+    loadSummary(0);
+    return () => {
+      isMountedRef.current = false;
+      if (timerRef.current) clearTimeout(timerRef.current);
+      if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
+    };
   }, []);
 
-  const loadSummary = async () => {
+  const loadSummary = async (attemptIndex = 0) => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
+
     setLoading(true);
+    setError(null);
+    setCountdown(null);
+
     try {
       const data = await api.getDashboardSummary();
+      if (!isMountedRef.current) return;
       setSummary(data);
-    } catch (err) {
-      console.error(err);
+      setIsWakingUp(false);
+      setRetryAttempt(0);
+    } catch (err: any) {
+      if (!isMountedRef.current) return;
+      const errMsg = err?.message || 'Failed to fetch dashboard summary from backend.';
+      console.warn(`[EquiWatch] Load attempt ${attemptIndex + 1} failed:`, errMsg);
+
+      if (attemptIndex < RETRY_DELAYS.length) {
+        setIsWakingUp(true);
+        setRetryAttempt(attemptIndex + 1);
+        const nextDelay = RETRY_DELAYS[attemptIndex];
+        let remaining = nextDelay;
+        setCountdown(remaining);
+
+        countdownIntervalRef.current = setInterval(() => {
+          remaining -= 1;
+          if (remaining <= 0) {
+            if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
+          } else {
+            setCountdown(remaining);
+          }
+        }, 1000);
+
+        timerRef.current = setTimeout(() => {
+          loadSummary(attemptIndex + 1);
+        }, nextDelay * 1000);
+      } else {
+        setIsWakingUp(false);
+        setError(errMsg);
+      }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
+  };
+
+  const handleSkipCountdown = () => {
+    loadSummary(retryAttempt);
+  };
+
+  const handleResetAndRetry = () => {
+    loadSummary(0);
   };
 
   const handleOpenActionDrawer = async (item: NeedsReviewItem) => {
@@ -48,6 +109,72 @@ export const Dashboard: React.FC = () => {
       console.error(err);
     }
   };
+
+  if (error && !summary) {
+    return (
+      <div className="max-w-2xl mx-auto my-12 p-6 bg-red-50/80 border border-red-200 rounded-xl text-center space-y-4">
+        <div className="w-12 h-12 mx-auto bg-red-100 text-red-600 rounded-full flex items-center justify-center">
+          <AlertTriangle className="w-6 h-6" />
+        </div>
+        <div>
+          <h2 className="text-base font-bold text-slate-900">Backend Connection Error</h2>
+          <p className="text-xs text-slate-600 mt-1 max-w-md mx-auto">
+            Unable to reach the EquiWatch analytics server after 90 seconds of connection attempts. The Render free-tier instance may still be booting or experiencing downtime.
+          </p>
+          <p className="text-[11px] font-mono text-red-700 bg-red-100/60 p-2 rounded mt-3 max-w-lg mx-auto break-words">
+            {error}
+          </p>
+        </div>
+        <div className="pt-2">
+          <button
+            onClick={handleResetAndRetry}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-sm transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Retry Connection
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (isWakingUp && !summary) {
+    return (
+      <div className="max-w-lg mx-auto my-16 p-8 bg-amber-50/70 border border-amber-200/80 rounded-2xl text-center space-y-5 shadow-sm">
+        <div className="relative w-14 h-14 mx-auto flex items-center justify-center">
+          <span className="absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-25 animate-ping" />
+          <div className="relative bg-amber-100 text-amber-700 rounded-full p-3.5">
+            <Clock className="w-7 h-7" />
+          </div>
+        </div>
+        <div className="space-y-2">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-100 text-amber-800 border border-amber-200">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+            Cold Start in Progress
+          </div>
+          <h2 className="text-base font-bold text-slate-900">Server waking up, about 1 minute</h2>
+          <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
+            The Render free-tier backend sleeps after 15 minutes of inactivity and spins up on first request. Please wait while analytics calculate.
+          </p>
+        </div>
+        <div className="bg-white/80 border border-amber-200/60 rounded-lg p-3 text-xs text-slate-700 flex items-center justify-between">
+          <span className="text-[11px] text-slate-500">
+            Attempt {retryAttempt} of {RETRY_DELAYS.length}
+          </span>
+          <span className="font-semibold text-amber-700">
+            {countdown !== null ? `Retrying in ${countdown}s...` : 'Connecting...'}
+          </span>
+        </div>
+        <button
+          onClick={handleSkipCountdown}
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors shadow-2xs"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          Retry Now
+        </button>
+      </div>
+    );
+  }
 
   if (loading || !summary) {
     return <LoadingSpinner message="Calculating organization-wide equity analytics..." />;
